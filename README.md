@@ -12,12 +12,22 @@ network adapter, not a 4G modem.
 
 | Artifact | Contents |
 | --- | --- |
-| `sp970-boot.img` | `Image.gz` (Linux 6.18.67) + SP970 device tree + kernel command line |
-| `sp970-rootfs.img` | ext4 root filesystem: Debian 13.8 arm64 userland + network sharing |
+| `sp970-boot.img` | `Image.gz` (Linux 6.18.67) + SP970 device tree + kernel command line — 10.1 MB |
+| `sp970-rootfs.img` | ext4 root filesystem: Debian 13.8 arm64 userland + network sharing — 3.0 GB |
 
 Flash with `fastboot flash boot sp970-boot.img` and
 `fastboot flash rootfs sp970-rootfs.img` after installing **lk2nd** as the
 second-stage bootloader.
+
+Verified on the artifacts of the final CI build:
+
+```
+magic ANDROID!, kernel 0x80080000, tags 0x81e00000, page 2048
+cmdline: earlycon root=/dev/mmcblk0p20 rootwait rw console=ttyMSM0,115200 no_framebuffer=true
+dtb: mpss/bam_dmux disabled, wcnss + sdhc_1 okay
+rootfs: Debian 13.8, /lib -> usr/lib, 346 module files under 6.18.67,
+        4 sp970 units enabled, SHA256SUMS OK
+```
 
 ## Hardware (as established by the survey)
 
