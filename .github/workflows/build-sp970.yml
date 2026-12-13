@@ -26,14 +26,18 @@ on:
         required: true
         default: 'trixie'
       rootfs_size_mb:
-        description: 'Root filesystem size in MiB (stock eMMC userdata is ~4 GiB)'
+        description: 'Root filesystem size in MiB (stock root partition is ~3.3 GiB; the board does not auto-grow)'
         required: true
-        default: '3500'
+        default: '3000'
 
 env:
   KVER: ${{ github.event.inputs.kernel_version || '6.18.67' }}
   SUITE: ${{ github.event.inputs.debian_suite || 'trixie' }}
-  ROOTFS_MB: ${{ github.event.inputs.rootfs_size_mb || '3500' }}
+  ROOTFS_MB: ${{ github.event.inputs.rootfs_size_mb || '3000' }}
+  # Optional: directory containing wcnss.mdt + wcnss.b00..bNN. Debian does not
+  # ship firmware for this chipset, so without it the image boots but has no
+  # Wi-Fi uplink (the USB share still works, the host can reach 192.168.68.1).
+  WCNSS_FW_DIR: ${{ vars.WCNSS_FW_DIR || '' }}
 
 jobs:
   kernel:

@@ -1,33 +1,44 @@
 #!/bin/bash
 #
-# One-shot first-boot fixups for the SP970 Debian image.
+# One-shot first-boot fixups for the SP970.
 #
-# The image ships a rootfs sized for the flash tool; the eMMC partition on a
-# real board is the full 4 GiB, so grow the filesystem once. Safe to run again:
-# resize2fs is a no-op when the fs already fills the device.
+# IMPORTANT, verified on real hardware: this board does NOT grow its root
+# filesystem by itself. The partition table is fixed before the kernel boots,
+# so the image has to fit the root partition it is flashed into. Growing is
+# therefore best-effort only — it matters if the image was flashed into a
+# larger partition than the stock ~3.3 GiB one, and is a no-op otherwise.
 set -euo pipefail
 
 MARK=/var/lib/sp970-firstboot.done
 [ -e "$MARK" ] && exit 0
 
-# Root device as the kernel sees it (PARTUUID is used on the cmdline instead of
-# a fixed /dev/mmcblk0pN so this keeps working across repartitions).
-ROOTDEV="$(findmnt -no SOURCE / || true)"
+say() { printf 'sp970-firstboot: %s\n' "$*"; }
+
+ROOTDEV="$(findmnt -no SOURCE / 2>/dev/null || true)"
 
 if [ -n "$ROOTDEV" ]; then
-	echo "sp970-firstboot: root is $ROOTDEV"
-	# Grow the partition table entry, then the filesystem.
+	say "root is $ROOTDEV"
 	DISK="/dev/$(lsblk -no PKNAME "$ROOTDEV" 2>/dev/null | head -1)"
 	PARTNUM="$(cat "/sys/class/block/$(basename "$ROOTDEV")/partition" 2>/dev/null || true)"
-	if [ -n "$DISK" ] && [ -n "$PARTNUM" ] && [ -b "$DISK" ]; then
-		echo "sp970-firstboot: growing ${DISK} partition ${PARTNUM}"
-		growpart "$DISK" "$PARTNUM" 2>/dev/null || true
-		resize2fs "$ROOTDEV" 2>/dev/null || true
+
+	FS_SIZE="$(dumpe2fs -h "$ROOTDEV" 2>/dev/null | awk -F': *' '/Block count/{b=$2} /Block size/{s=$2} END{if (s) printf "%d", b*s}')"
+	DEV_SIZE="$(blockdev --getsize64 "$ROOTDEV" 2>/dev/null || echo 0)"
+
+	if [ -n "$FS_SIZE" ] && [ "${DEV_SIZE:-0}" -gt 0 ] && [ "$FS_SIZE" -ge "$DEV_SIZE" ]; then
+		say "filesystem already fills the partition, nothing to grow"
+	else
+		say "growing ${DISK:-?} partition ${PARTNUM:-?} (best effort)"
+		if [ -n "$DISK" ] && [ -n "$PARTNUM" ] && [ -b "$DISK" ]; then
+			growpart "$DISK" "$PARTNUM" 2>/dev/null || say "growpart failed (expected if the partition already spans the disk)"
+			resize2fs "$ROOTDEV" 2>/dev/null || say "resize2fs failed"
+		else
+			say "cannot identify disk/partition, skipping"
+		fi
 	fi
 fi
 
-# Host key regeneration is handled by ssh's own first-start logic.
+# sshd regenerates its host keys on first start; just make sure it is enabled.
 systemctl enable --now ssh.service 2>/dev/null || true
 
 date -u > "$MARK"
-echo "sp970-firstboot: done"
+say "done"

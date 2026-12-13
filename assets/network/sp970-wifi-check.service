@@ -1,0 +1,18 @@
+[Unit]
+Description=SP970 Wi-Fi firmware and radio check
+# Runs before the network share so the uplink has a chance to exist, but never
+# blocks boot: a missing firmware blob is reported, not fatal.
+DefaultDependencies=no
+After=sysinit.target
+Before=network.target sp970-share.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/sp970/sp970-wifi-check.sh check
+# Diagnostics only; must not fail the boot.
+SuccessExitStatus=0 1
+
+[Install]
+WantedBy=sysinit.target

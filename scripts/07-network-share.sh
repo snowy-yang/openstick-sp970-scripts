@@ -2,80 +2,101 @@
 #
 # USB network sharing for the SP970 Debian image.
 #
-# Turns the stick into a USB Ethernet adapter for the host it is plugged into:
-# the host gets the configuration reflex (USB CDC-NCM, DHCP), the stick gives
-# the host a routable address and NATs it out through whatever uplink the stick
-# itself has (Wi-Fi, or a wired/USB uplink). This is the "network sharing"
-# feature, not a cellular data path - no modem involved.
+# The stick becomes a USB Ethernet adapter for the host it is plugged into:
+# the host gets DHCP over USB CDC-NCM, and the stick NATs that subnet onto its
+# own uplink (Wi-Fi). This is the requested "network sharing" feature.
 #
-# Layout:
-#   host  <-- USB NCM -->  usb0 on the stick = 192.168.68.1/24
-#                         dnsmasq serves DHCP + DNS to the host
-#                         nftables masquerades the usb0 subnet onto the uplink
+#   host  <-- USB NCM -->  usb0 = 192.168.68.1/24
+#                          dnsmasq serves DHCP + DNS to the host
+#                          nftables masquerades usb0 onto the uplink
 #
-# The address matches the OpenStick community convention (192.168.68.1), so
-# existing docs and the host-side instructions still apply.
+# 192.168.68.1 follows the OpenStick community convention so existing
+# host-side instructions still apply.
+#
+# No cellular modem is involved anywhere here.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="${ROOT:-$HOME/sp970/debian}"
+ROOT="${ROOT:?ROOT must be set to the populated rootfs}"
 ASSETS="$HERE/../assets/network"
+
+if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
 log() { printf '\n=== %s ===\n' "$*"; }
+die() { echo "FATAL: $*" >&2; exit 1; }
 
-[ -d "$ROOT" ] || { echo "no rootfs at $ROOT" >&2; exit 1; }
+[ -d "$ROOT" ] || die "no rootfs at $ROOT"
+[ -d "$ASSETS" ] || die "no assets at $ASSETS"
 
-log "install gadget + NAT assets"
-sudo install -d "$ROOT/usr/local/lib/sp970"
-sudo install -m755 "$ASSETS/sp970-gadget.sh"      "$ROOT/usr/local/lib/sp970/sp970-gadget.sh"
-sudo install -m755 "$ASSETS/sp970-share.sh"       "$ROOT/usr/local/lib/sp970/sp970-share.sh"
-sudo install -m644 "$ASSETS/sp970-share.nft"      "$ROOT/usr/local/lib/sp970/sp970-share.nft"
-sudo install -m644 "$ASSETS/sp970-usb-gadget.service" "$ROOT/etc/systemd/system/sp970-usb-gadget.service"
-sudo install -m644 "$ASSETS/sp970-share.service"      "$ROOT/etc/systemd/system/sp970-share.service"
+log "install gadget, sharing and Wi-Fi helpers"
+$SUDO install -d "$ROOT/usr/local/lib/sp970"
+for f in sp970-gadget.sh sp970-share.sh sp970-firstboot.sh sp970-wifi-check.sh; do
+	$SUDO install -m755 "$ASSETS/$f" "$ROOT/usr/local/lib/sp970/$f"
+done
+$SUDO install -m644 "$ASSETS/sp970-share.nft" "$ROOT/usr/local/lib/sp970/sp970-share.nft"
 
-log "dnsmasq config for usb0"
-sudo install -d "$ROOT/etc/dnsmasq.d"
-sudo install -m644 "$ASSETS/sp970-usb0-dnsmasq.conf" "$ROOT/etc/dnsmasq.d/sp970-usb0.conf"
+for u in sp970-usb-gadget.service sp970-share.service sp970-firstboot.service sp970-wifi-check.service; do
+	$SUDO install -m644 "$ASSETS/$u" "$ROOT/etc/systemd/system/$u"
+done
 
-log "networkd/fstab identity for the eMMC root"
-sudo tee "$ROOT/etc/hostname" >/dev/null <<'EOF'
-sp970
-EOF
-sudo tee "$ROOT/etc/hosts" >/dev/null <<'EOF'
-127.0.0.1	localhost
-127.0.1.1	sp970
+log "dnsmasq config for the shared interface"
+$SUDO install -d "$ROOT/etc/dnsmasq.d"
+$SUDO install -m644 "$ASSETS/sp970-usb0-dnsmasq.conf" "$ROOT/etc/dnsmasq.d/sp970-usb0.conf"
 
-::1		localhost ip6-localhost ip6-loopback
-ff02::1		ip6-allnodes
-ff02::2		ip6-allrouters
+log "network identity"
+$SUDO tee "$ROOT/etc/systemd/network/10-sp970-usb0.network" >/dev/null <<'EOF'
+# The shared USB adapter is configured by sp970-share.sh, not by networkd:
+# its name depends on the NCM function and its address must be applied before
+# dnsmasq starts. Keep networkd away from it.
+[Match]
+Name=usb* veth* nm-usb*
+
+[Link]
+Unmanaged=yes
 EOF
 
 log "enable units inside the chroot"
-sudo chroot "$ROOT" /bin/bash -c '
+$SUDO chroot "$ROOT" /bin/bash -c '
 	set -e
 	systemctl enable sp970-usb-gadget.service
 	systemctl enable sp970-share.service
-	# dnsmasq is started by sp970-share.service with an explicit config;
-	# the distro unit would bind all interfaces, so keep it disabled.
+	systemctl enable sp970-wifi-check.service
+	systemctl enable sp970-firstboot.service
+	# dnsmasq ships its own unit that binds :53 on every interface; the share
+	# unit runs its own instance with --bind-interfaces instead.
 	systemctl disable dnsmasq.service 2>/dev/null || true
 	systemctl enable ssh.service
-	systemctl enable systemd-networkd.service
 	systemctl set-default multi-user.target
 '
 
-log "default root account and first-boot resize"
-# The community image ships user/user with password 1; keep that convention but
-# also make root usable, since the stick is headless.
-sudo chroot "$ROOT" /bin/bash -c '
+log "root account and initial credentials"
+# Community convention is user/user with password 1; root must also work,
+# because the board is headless and the first login is often over USB.
+$SUDO chroot "$ROOT" /bin/bash -c '
 	set -e
 	printf "root:1\n" | chpasswd
 	id user >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo user
 	printf "user:1\n" | chpasswd
 '
-sudo install -m755 "$ASSETS/sp970-firstboot.sh" "$ROOT/usr/local/lib/sp970/sp970-firstboot.sh"
-sudo install -m644 "$ASSETS/sp970-firstboot.service" "$ROOT/etc/systemd/system/sp970-firstboot.service"
-sudo chroot "$ROOT" systemctl enable sp970-firstboot.service
 
-echo
-echo "network sharing installed"
-echo "  stick usb0 : 192.168.68.1/24 (DHCP: 192.168.68.2-199)"
-echo "  host       : gets its address over NCM, gateway 192.168.68.1"
+log "systemd drop-in: keep SSH reachable over Wi-Fi"
+$SUDO mkdir -p "$ROOT/etc/systemd/system/ssh.service.d"
+$SUDO tee "$ROOT/etc/systemd/system/ssh.service.d/sp970.conf" >/dev/null <<'EOF'
+# Wi-Fi is the only way back in if the USB gadget is ever torn down, so sshd
+# must not depend on the USB interface coming up.
+[Unit]
+After=network.target network-online.target
+Wants=network-online.target
+EOF
+
+cat <<'EOF'
+
+network sharing installed
+  stick : usb0 / the NCM interface  = 192.168.68.1/24
+          DHCP pool                 = 192.168.68.2 - 192.168.68.199
+          DNS                       = 192.168.68.1
+  host  : plug in, gets an address, gateway 192.168.68.1
+  uplink: the stick's own Wi-Fi (needs WCNSS firmware, see WIFI-FIRMWARE-MISSING.txt)
+
+  If the host has no uplink through the stick, it can still reach
+  192.168.68.1 to configure Wi-Fi.
+EOF

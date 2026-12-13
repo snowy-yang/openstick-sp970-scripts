@@ -102,8 +102,10 @@ log "base packages"
 # Notes on deliberate choices:
 #  * dnsmasq-base, not dnsmasq: the full package ships an init script that
 #    binds :53 on every interface, which fights sp970-share.service.
-#  * cloud-guest-utils supplies growpart, used once on first boot.
-#  * firmware-atheros carries the WCN3660B/WCN36xx blobs the remoteproc needs.
+#  * cloud-guest-utils supplies growpart. NOTE: on this board the rootfs does
+#    NOT grow by itself — the partition table is fixed before boot, so the
+#    image must already fit the root partition. growpart is only a safety net
+#    for images flashed to a larger partition than the stock one.
 in_chroot apt-get -y install --no-install-recommends \
 	systemd systemd-sysv udev kmod \
 	iproute2 iputils-ping netbase \
@@ -113,9 +115,49 @@ in_chroot apt-get -y install --no-install-recommends \
 	procps psmisc usbutils \
 	iw wireless-regdb rfkill \
 	nftables dnsmasq-base net-tools \
-	firmware-atheros \
 	cloud-guest-utils \
 	zstd xz-utils vim-tiny whiptail
+
+# WCNSS firmware: Debian does NOT ship it. Verified against the trixie archive:
+# firmware-atheros has no wcnss files at all, and firmware-qcom-soc only has
+# `qcom/apq8016/wcnss.mbn` — a single blob, while the msm8916 remoteproc loads
+# `wcnss.mdt` plus `wcnss.b00..bNN` as requested by qcom_wcnss.c
+# (WCNSS_FIRMWARE_NAME "wcnss.mdt"). So Wi-Fi cannot come up out of the box.
+#
+# The blobs are extracted from the device's own stock firmware or from the
+# OpenStick image. Drop them in, or provide them via $WCNSS_FW_DIR and they get
+# installed to /lib/firmware.
+FW_DST="$ROOT/lib/firmware"
+if [ -n "${WCNSS_FW_DIR:-}" ] && [ -d "${WCNSS_FW_DIR}" ]; then
+	log "install WCNSS firmware from $WCNSS_FW_DIR"
+	$SUDO mkdir -p "$FW_DST"
+	$SUDO cp -a "$WCNSS_FW_DIR"/wcnss.* "$FW_DST"/ 2>/dev/null || true
+	ls -1 "$FW_DST"/wcnss.* 2>/dev/null | sed 's/^/  /'
+elif ls "$FW_DST"/wcnss.mdt >/dev/null 2>&1; then
+	log "WCNSS firmware already present"
+else
+	log "WARNING: no wcnss.mdt in the image — Wi-Fi will not start"
+	$SUDO tee -a "$ROOT/root/WIFI-FIRMWARE-MISSING.txt" >/dev/null <<'EOF'
+The WCNSS firmware is NOT included in this image.
+
+mainline's msm8916 remoteproc loads "wcnss.mdt" (+ wcnss.b00..bNN) from
+/lib/firmware, and Debian does not ship those files for this chipset:
+
+  firmware-atheros   -> no wcnss files
+  firmware-qcom-soc  -> only qcom/apq8016/wcnss.mbn (wrong format/layout)
+
+How to fix, either:
+  1. copy the wcnss.* files from the device's stock firmware, or from an
+     OpenStick release image, into /lib/firmware/ as root, then
+     `systemctl restart sp970-wifi-probe` (or reboot); or
+  2. build the image with WCNSS_FW_DIR=<dir containing wcnss.*> set, which
+     installs them automatically.
+
+Without these files the radio never starts, there is no wlan0, and the USB
+network share has no uplink (the host still gets 192.168.68.x and can SSH in).
+EOF
+	echo "   (a note explaining this was written to /root/WIFI-FIRMWARE-MISSING.txt)"
+fi
 
 log "locale + timezone"
 in_chroot bash -c 'sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen; locale-gen >/dev/null'

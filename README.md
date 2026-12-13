@@ -95,6 +95,34 @@ host ── USB CDC-NCM ──> usb0 = 192.168.68.1/24  (DHCP: .2–.199)
 
 Files: [`assets/network/`](assets/network/).
 
+### Two things real hardware taught us
+
+**1. Debian does not ship the Wi-Fi firmware.** `mainline`'s msm8916 remoteproc
+loads `wcnss.mdt` plus `wcnss.b00..bNN` from `/lib/firmware`
+(`qcom_wcnss.c`: `WCNSS_FIRMWARE_NAME "wcnss.mdt"`). Checked against the actual
+trixie archive: `firmware-atheros` contains **no** wcnss files at all, and
+`firmware-qcom-soc` only carries `qcom/apq8016/wcnss.mbn` — a single blob, not
+the `.mdt` + segments the driver asks for. So Wi-Fi cannot work out of the box:
+the image boots, the USB share comes up, the host gets `192.168.68.x`, but there
+is no uplink. `sp970-wifi-check.service` reports this at boot and
+`/root/WIFI-FIRMWARE-MISSING.txt` explains the fix (copy the blobs from the
+device's stock firmware or an OpenStick image, or build with `WCNSS_FW_DIR=`).
+
+**2. The rootfs does not grow by itself.** The partition table is fixed before
+the kernel boots, so the image must already fit the root partition — about
+3.3 GiB on the stock layout. Hence the default image size is 3000 MiB, not
+"4 GiB and grow later". `sp970-firstboot.sh` treats growing as best-effort and
+says so, instead of pretending to fix a full disk.
+
+### Wi-Fi is the escape hatch
+
+The USB gadget is the thing being shared, which makes it the easiest way to
+lose access: tear the gadget down and the host stops enumerating the stick.
+Wi-Fi is the independent path back in, and `ssh.service` is ordered so that it
+does not depend on the USB interface. That is also why the board pins a stable,
+per-network MAC (`mac_addr=1`) — a changed MAC after a reflash gets rejected by
+routers with MAC binding (`ASSOC-REJECT status_code=31`).
+
 ## Building
 
 ### GitHub Actions (recommended)

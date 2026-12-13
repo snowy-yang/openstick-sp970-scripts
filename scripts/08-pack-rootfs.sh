@@ -4,13 +4,17 @@
 #
 #   usage: 08-pack-rootfs.sh [size-MiB]
 #
-# The stock partition table gives userdata/mmcblk0p20 about 4 GiB, so the image
-# is built a little smaller and grown on first boot by sp970-firstboot.service.
+# The stock partition table gives the root filesystem about 3.3 GiB, and the
+# board does NOT resize it on boot (verified on real hardware: "设备端不会自动
+# 扩容"). So the image must already fit the partition it is flashed into —
+# default 3000 MiB leaves headroom, and `fastboot flash rootfs` writes exactly
+# this image. Growing into a bigger partition later is possible but is not
+# assumed anywhere.
 #
 # Environment: ROOT (source directory), OUT (destination directory)
 set -euo pipefail
 
-SIZE_MB="${1:-3500}"
+SIZE_MB="${1:-3000}"
 ROOT="${ROOT:?ROOT must be set to the populated rootfs}"
 OUT="${OUT:?OUT must be set to the artifact directory}"
 NAME="${ROOTFS_NAME:-sp970-rootfs.img}"
