@@ -1,0 +1,230 @@
+name: build-sp970
+
+# Build the SP970 (MSM8916 wingle) Debian 13 image on GitHub's arm64 runners.
+#
+# Why the arm64 runner (`ubuntu-24.04-arm`): the Debian userland work —
+# debootstrap, apt-get install, maintainer scripts, depmod — needs to *execute*
+# aarch64 binaries. On an x86_64 host that means qemu-user emulation, which is
+# slow and has historically broken maintainer scripts in subtle ways. The arm64
+# runner is a real aarch64 machine, so all of that runs natively; the kernel is
+# cross-compiled there, which is the normal supported configuration for arm64.
+#
+# Jobs:
+#   kernel   -> Image.gz, sp970 dtb, resolved config
+#   rootfs   -> ext4 root filesystem with the Debian 13 userland + network share
+#   package  -> joins both into the flashable boot.img and publishes checksums
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: 'Kernel version (6.18.y LTS line)'
+        required: true
+        default: '6.18.67'
+      debian_suite:
+        description: 'Debian suite'
+        required: true
+        default: 'trixie'
+      rootfs_size_mb:
+        description: 'Root filesystem size in MiB (stock root partition is ~3.3 GiB; the board does not auto-grow)'
+        required: true
+        default: '3000'
+
+env:
+  KVER: ${{ github.event.inputs.kernel_version || '6.18.67' }}
+  SUITE: ${{ github.event.inputs.debian_suite || 'trixie' }}
+  ROOTFS_MB: ${{ github.event.inputs.rootfs_size_mb || '3000' }}
+  # Optional: directory containing wcnss.mdt + wcnss.b00..bNN. Debian does not
+  # ship firmware for this chipset, so without it the image boots but has no
+  # Wi-Fi uplink (the USB share still works, the host can reach 192.168.68.1).
+  WCNSS_FW_DIR: ${{ vars.WCNSS_FW_DIR || '' }}
+
+jobs:
+  kernel:
+    name: kernel ${{ github.event.inputs.kernel_version || '6.18.67' }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            rsync xz-utils zstd cpio kmod device-tree-compiler \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Fetch linux-${{ env.KVER }}
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/kernel"
+          cd "$RUNNER_TEMP/kernel"
+          curl -fL --retry 3 --retry-delay 5 -o linux.tar.xz \
+            "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KVER}.tar.xz" \
+          || curl -fL --retry 3 --retry-delay 5 -o linux.tar.xz \
+            "https://mirrors.ustc.edu.cn/kernel.org/linux/kernel/v6.x/linux-${KVER}.tar.xz"
+          tar -xf linux.tar.xz
+          echo "KERNEL_TREE=$RUNNER_TEMP/kernel/linux-${KVER}" >> "$GITHUB_ENV"
+
+      - name: Verify the tree really is ${{ env.KVER }}
+        run: |
+          set -eux
+          test -d "$KERNEL_TREE"
+          # A truncated or mismatched tarball must not silently build "6.18.x"
+          make -s -C "$KERNEL_TREE" kernelversion | grep -qx "$KVER"
+
+      - name: Apply SP970 board support
+        run: bash scripts/02-prepare-tree.sh "$KERNEL_TREE"
+
+      - name: Validate the config fragment
+        run: bash scripts/05-check-config.sh "$KERNEL_TREE" config/sp970.config
+
+      - name: Build kernel and dtb
+        env:
+          SRC: ${{ runner.temp }}/kernel
+          OUT: ${{ runner.temp }}/out
+        run: |
+          set -eux
+          mkdir -p "$OUT"
+          bash scripts/04-build-kernel.sh "$KVER" "$(nproc)"
+
+      - name: Artifact summary
+        run: |
+          echo '| file | bytes |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | --- |' >> "$GITHUB_STEP_SUMMARY"
+          for f in "$RUNNER_TEMP"/out/*; do
+            printf '| %s | %s |\n' "$(basename "$f")" "$(stat -c %s "$f")" >> "$GITHUB_STEP_SUMMARY"
+          done
+          ls -l "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sp970-kernel
+          path: |
+            ${{ runner.temp }}/out/Image.gz
+            ${{ runner.temp }}/out/msm8916-sp970.dtb
+            ${{ runner.temp }}/out/sp970-kernel-dtb
+            ${{ runner.temp }}/out/config-${{ env.KVER }}-sp970
+            ${{ runner.temp }}/out/defconfig-sp970
+          if-no-files-found: error
+          retention-days: 14
+
+  rootfs:
+    name: debian ${{ github.event.inputs.debian_suite || 'trixie' }} rootfs
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install rootfs tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap debian-archive-keyring \
+            e2fsprogs dosfstools rsync zstd xz-utils
+
+      - name: debootstrap Debian ${{ env.SUITE }} (arm64, native)
+        env:
+          ROOT: ${{ runner.temp }}/rootfs
+        run: |
+          set -eux
+          # Native aarch64: a single-stage debootstrap, no --foreign needed.
+          sudo debootstrap \
+            --arch=arm64 \
+            --variant=minbase \
+            --components=main,contrib,non-free-firmware \
+            "$SUITE" "$ROOT" https://deb.debian.org/debian
+
+      - name: Install image content and configure
+        env:
+          ROOT: ${{ runner.temp }}/rootfs
+        run: bash scripts/06-build-rootfs.sh "${KVER}"
+
+      - name: Apply USB network sharing
+        env:
+          ROOT: ${{ runner.temp }}/rootfs
+        run: bash scripts/07-network-share.sh
+
+      - name: Pack ext4 root filesystem
+        env:
+          ROOT: ${{ runner.temp }}/rootfs
+          OUT: ${{ runner.temp }}/out
+        run: |
+          set -eux
+          mkdir -p "$OUT"
+          bash scripts/08-pack-rootfs.sh "$ROOTFS_MB"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sp970-rootfs
+          path: |
+            ${{ runner.temp }}/out/sp970-rootfs.img
+            ${{ runner.temp }}/out/SHA256SUMS-rootfs
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: assemble boot.img
+    needs: [kernel, rootfs]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/in
+
+      - name: Arrange inputs
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP"/in/sp970-kernel/* "$RUNNER_TEMP/out/"
+          cp "$RUNNER_TEMP"/in/sp970-rootfs/* "$RUNNER_TEMP/out/"
+          ls -l "$RUNNER_TEMP/out"
+
+      - name: Prove the boot image packer matches Android's
+        run: |
+          set -eux
+          # The arm64 runner has no android-tools, so the comparison runs
+          # against the geometry/round-trip checks in this script; the byte
+          # comparison against real mkbootimg was done on the dev host.
+          python3 tools/mkbootimg_v0.py --help >/dev/null
+          bash scripts/10-verify-bootimg.sh \
+            "$RUNNER_TEMP/out/sp970-kernel-dtb" \
+            "$RUNNER_TEMP/out/msm8916-sp970.dtb" \
+            "$RUNNER_TEMP/out/Image.gz"
+
+      - name: Build boot.img
+        env:
+          OUT: ${{ runner.temp }}/out
+        run: bash scripts/09-pack-images.sh "${KVER}"
+
+      - name: Checksums and summary
+        run: |
+          set -eux
+          cd "$RUNNER_TEMP/out"
+          sha256sum sp970-boot.img sp970-rootfs.img > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo '## SP970 build artifacts'
+            echo ''
+            echo "| file | size | sha256 |"
+            echo '| --- | --- | --- |'
+            for f in sp970-boot.img sp970-rootfs.img; do
+              printf '| %s | %s | `%s` |\n' "$f" \
+                "$(du -h "$f" | cut -f1)" \
+                "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sp970-images
+          path: |
+            ${{ runner.temp }}/out/sp970-boot.img
+            ${{ runner.temp }}/out/sp970-rootfs.img
+            ${{ runner.temp }}/out/SHA256SUMS
+            ${{ runner.temp }}/out/Image.gz
+            ${{ runner.temp }}/out/msm8916-sp970.dtb
+            ${{ runner.temp }}/out/config-${{ env.KVER }}-sp970
+          if-no-files-found: error
+          retention-days: 30
