@@ -84,15 +84,20 @@ install -m644 "$TREE/.config" "$OUT/config-${KVER}-sp970"
 
 # Package the modules for the kernel's exact release so the rootfs job can
 # unpack them into /lib/modules and nothing can drift out of sync.
+#
+# The tar is built from inside lib/modules and holds a bare "<release>/..."
+# tree, NOT a leading "lib/" member. On Debian 13 /lib is a symlink to usr/lib,
+# and a tar containing `lib/` would overwrite that symlink with a real
+# directory during extraction, breaking /usr/bin/env and the whole userland.
 REL="$(make -s -C "$TREE" kernelrelease)"
 MODROOT="$OUT/modules-root"
 rm -rf "$MODROOT"
 make -C "$TREE" INSTALL_MOD_PATH="$MODROOT" modules_install
 # build/ and source/ are symlinks into the build tree: useless on the device.
 rm -rf "$MODROOT/lib/modules/$REL/build" "$MODROOT/lib/modules/$REL/source" 2>/dev/null || true
-tar -C "$MODROOT" -cf "$OUT/modules-${KVER}.tar" lib
+tar -C "$MODROOT/lib/modules" -cf "$OUT/modules-${KVER}.tar" "$REL"
 rm -rf "$MODROOT"
-echo "module tree: $(tar -tf "$OUT/modules-${KVER}.tar" | grep -c '\.ko') objects"
+echo "module tree: $(tar -tf "$OUT/modules-${KVER}.tar" | grep -c '\.ko') objects, top-level $(tar -tf "$OUT/modules-${KVER}.tar" | head -1)"
 
 # lk2nd / Qualcomm aboot want the dtb appended to the kernel image.
 cat "$OUT/Image.gz" "$OUT/msm8916-sp970.dtb" > "$OUT/sp970-kernel-dtb"

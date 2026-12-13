@@ -189,12 +189,27 @@ EOF
 
 	# /lib/modules must match the kernel that boots, or nothing =m loads.
 	# The board has no initramfs to fix this later, so install it here.
+	#
+	# usrmerge trap: on Debian 13 /lib is a symlink to usr/lib. The module tar
+	# therefore holds a bare "<release>/..." tree, not a leading "lib/" member
+	# (see 04-build-kernel.sh) — extracting a `lib/` member would replace the
+	# symlink with a real directory and break /usr/bin/env, i.e. the userland.
+	# That is exactly how an earlier attempt died with
+	#   chroot: failed to run command '/usr/bin/env': No such file or directory
 	if [ -f "$OUT/modules-${KVER}.tar" ]; then
-		log "install kernel modules (/lib/modules)"
-		$SUDO tar -C "$ROOT" -xf "$OUT/modules-${KVER}.tar"
-		REL="$(ls -1 "$ROOT/lib/modules" | head -1)"
-		echo "  release: $REL"
-		echo "  modules: $(find "$ROOT/lib/modules/$REL" -name '*.ko*' | wc -l) objects"
+		MK="$ROOT/usr/lib/modules"
+		log "install kernel modules into $MK"
+		$SUDO mkdir -p "$MK"
+		$SUDO tar -C "$MK" --no-same-owner -xf "$OUT/modules-${KVER}.tar"
+		REL="$(ls -1 "$MK" 2>/dev/null | head -1)"
+		echo "  release: ${REL:-<none>}"
+		[ -n "$REL" ] && echo "  modules: $(find "$MK/$REL" -name '*.ko*' | wc -l) objects"
+		if [ -L "$ROOT/lib" ] && [ -x "$ROOT/usr/bin/env" ]; then
+			echo "  usrmerge layout: intact (/lib -> usr/lib, /usr/bin/env present)"
+		else
+			log "ERROR: usrmerge layout damaged; the image would not boot"
+			exit 1
+		fi
 	elif [ -f "$OUT/sp970-kernel-dtb" ]; then
 		log "WARNING: modules-${KVER}.tar missing - /lib/modules will be empty"
 	fi
