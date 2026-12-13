@@ -137,6 +137,9 @@ elif ls "$FW_DST"/wcnss.mdt >/dev/null 2>&1; then
 	log "WCNSS firmware already present"
 else
 	log "WARNING: no wcnss.mdt in the image — Wi-Fi will not start"
+	# /root only exists after the account step below, so make sure it does.
+	$SUDO mkdir -p "$ROOT/root"
+	$SUDO chmod 700 "$ROOT/root"
 	$SUDO tee -a "$ROOT/root/WIFI-FIRMWARE-MISSING.txt" >/dev/null <<'EOF'
 The WCNSS firmware is NOT included in this image.
 
@@ -183,6 +186,18 @@ SP970 boot files (kernel $KVER)
 The flashable boot image is built from these by scripts/09-pack-images.sh.
 Root is expected on /dev/mmcblk0p20; no initramfs is used on this board.
 EOF
+
+	# /lib/modules must match the kernel that boots, or nothing =m loads.
+	# The board has no initramfs to fix this later, so install it here.
+	if [ -f "$OUT/modules-${KVER}.tar" ]; then
+		log "install kernel modules (/lib/modules)"
+		$SUDO tar -C "$ROOT" -xf "$OUT/modules-${KVER}.tar"
+		REL="$(ls -1 "$ROOT/lib/modules" | head -1)"
+		echo "  release: $REL"
+		echo "  modules: $(find "$ROOT/lib/modules/$REL" -name '*.ko*' | wc -l) objects"
+	elif [ -f "$OUT/sp970-kernel-dtb" ]; then
+		log "WARNING: modules-${KVER}.tar missing - /lib/modules will be empty"
+	fi
 else
 	log "no OUT set: kernel files not installed into /boot (rootfs-only build)"
 fi

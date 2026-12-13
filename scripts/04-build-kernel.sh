@@ -70,17 +70,33 @@ if grep -qxF 'CONFIG_QCOM_BAM_DMUX=y' "$TREE/.config"; then
 fi
 [ "$missing" -eq 0 ] || { echo "refusing to build: $missing critical option(s) missing" >&2; exit 1; }
 
-log "build Image.gz + dtb (-j$JOBS)"
-make -C "$TREE" -j"$JOBS" Image.gz dtbs
+log "build Image.gz + dtb + modules (-j$JOBS)"
+# Modules are built too: arm64 defconfig leaves ~1200 symbols as =m and the
+# root filesystem ships none of its own, so this build is the only source of
+# /lib/modules. Anything accidentally left =m would otherwise be missing at
+# runtime, and this board has no initramfs to load a module from.
+make -C "$TREE" -j"$JOBS" Image.gz dtbs modules
 
 log "stage artifacts"
 install -m644 "$TREE/arch/arm64/boot/Image.gz" "$OUT/Image.gz"
 install -m644 "$TREE/arch/arm64/boot/dts/qcom/msm8916-sp970.dtb" "$OUT/msm8916-sp970.dtb"
 install -m644 "$TREE/.config" "$OUT/config-${KVER}-sp970"
 
+# Package the modules for the kernel's exact release so the rootfs job can
+# unpack them into /lib/modules and nothing can drift out of sync.
+REL="$(make -s -C "$TREE" kernelrelease)"
+MODROOT="$OUT/modules-root"
+rm -rf "$MODROOT"
+make -C "$TREE" INSTALL_MOD_PATH="$MODROOT" modules_install
+# build/ and source/ are symlinks into the build tree: useless on the device.
+rm -rf "$MODROOT/lib/modules/$REL/build" "$MODROOT/lib/modules/$REL/source" 2>/dev/null || true
+tar -C "$MODROOT" -cf "$OUT/modules-${KVER}.tar" lib
+rm -rf "$MODROOT"
+echo "module tree: $(tar -tf "$OUT/modules-${KVER}.tar" | grep -c '\.ko') objects"
+
 # lk2nd / Qualcomm aboot want the dtb appended to the kernel image.
 cat "$OUT/Image.gz" "$OUT/msm8916-sp970.dtb" > "$OUT/sp970-kernel-dtb"
 
 echo
-ls -l "$OUT/Image.gz" "$OUT/msm8916-sp970.dtb" "$OUT/sp970-kernel-dtb"
-echo "kernel release: $(make -s -C "$TREE" kernelrelease)"
+ls -l "$OUT/Image.gz" "$OUT/msm8916-sp970.dtb" "$OUT/sp970-kernel-dtb" "$OUT/modules-${KVER}.tar"
+echo "kernel release: $REL"

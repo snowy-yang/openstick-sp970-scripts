@@ -104,6 +104,7 @@ jobs:
             ${{ runner.temp }}/out/Image.gz
             ${{ runner.temp }}/out/msm8916-sp970.dtb
             ${{ runner.temp }}/out/sp970-kernel-dtb
+            ${{ runner.temp }}/out/modules-*.tar
             ${{ runner.temp }}/out/config-${{ env.KVER }}-sp970
             ${{ runner.temp }}/out/defconfig-sp970
           if-no-files-found: error
@@ -111,9 +112,25 @@ jobs:
 
   rootfs:
     name: debian ${{ github.event.inputs.debian_suite || 'trixie' }} rootfs
+    # Depends on the kernel so /boot and /lib/modules match the kernel that is
+    # actually shipped. The image has no initramfs, and mismatched modules are
+    # a silent "no wlan0" failure on this board.
+    needs: [kernel]
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sp970-kernel
+          path: ${{ runner.temp }}/kout
+
+      - name: Place kernel artifacts for the rootfs build
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP"/kout/* "$RUNNER_TEMP/out/"
+          ls -l "$RUNNER_TEMP/out"
 
       - name: Install rootfs tooling
         run: |
@@ -137,6 +154,7 @@ jobs:
       - name: Install image content and configure
         env:
           ROOT: ${{ runner.temp }}/rootfs
+          OUT: ${{ runner.temp }}/out
         run: bash scripts/06-build-rootfs.sh "${KVER}"
 
       - name: Apply USB network sharing
