@@ -1,0 +1,15 @@
+[Unit]
+Description=SP970 USB gadget (CDC-NCM network adapter)
+# The gadget needs configfs and the USB controller, nothing else.
+DefaultDependencies=no
+After=sysinit.target
+Before=network-pre.target sp970-share.service
+Wants=sp970-share.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/sp970/sp970-gadget.sh
+
+[Install]
+WantedBy=sysinit.target

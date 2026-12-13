@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * SP970 (SP970_V3 / SP970_V10) 4G USB modem stick
+ *
+ * Qualcomm MSM8916 + PM8916, 512 MiB LPDDR3, 4 GiB eMMC,
+ * WCN3620 (802.11b/g/n + BT 4.0).
+ *
+ * Ported to mainline from the OpenStick/linux downstream device tree
+ * (arch/arm64/boot/dts/qcom/msm8916-handsome-openstick-sp970.dts,
+ *  Copyright (C) 2021-2022 HandsomeYingyan <handsomeyingyan@gmail.com>),
+ * keeping only the board-specific hardware facts.
+ *
+ * Deliberate deviations from msm8916-ufi.dtsi:
+ *  - The cellular modem (mpss) is disabled: this build targets a plain
+ *    Debian host / USB network gadget, not a modem. bam_dmux and the
+ *    SIM control pinctrl are therefore unused.
+ *  - USB role detection comes from the PM8916 USBIN block (VBUS/ID on
+ *    the PMIC) rather than a GPIO110 extcon, as on the stock board.
+ */
+
+/dts-v1/;
+
+#include "msm8916-ufi.dtsi"
+
+/ {
+	model = "SP970 4G Modem Stick";
+	compatible = "handsome,openstick-sp970", "qcom,msm8916";
+};
+
+&button_restart {
+	gpios = <&tlmm 107 GPIO_ACTIVE_LOW>;
+};
+
+&led_b {
+	gpios = <&tlmm 28 GPIO_ACTIVE_HIGH>;
+	linux,default-trigger = "phy0tx";
+};
+
+&led_g {
+	gpios = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+};
+
+&led_r {
+	gpios = <&tlmm 9 GPIO_ACTIVE_HIGH>;
+};
+
+&button_default {
+	pins = "gpio107";
+	bias-pull-up;
+};
+
+&gpio_leds_default {
+	pins = "gpio9", "gpio10", "gpio28";
+};
+
+/*
+ * Wi-Fi/BT companion chip.
+ *
+ * Two independent SP970 ports both say WCN3660B, so this is settled:
+ *   - OpenStick/linux downstream (authored for this board): wcn3660b
+ *   - q410-sp970-openwrt, files-6.12 msm8916-gexing-sp970.dts: wcn3660b
+ * (openstick.org's marketing spec sheet says WCN3620, which is the generic
+ *  MSM8916 combo pairing; it is contradicted by both actual ports.)
+ *
+ * mainline's wcn36xx driver reads THIS compatible to pick the RF frontend:
+ * it gates 5 GHz band exposure and VHT capability on WCN3660/3680, so a
+ * wrong value silently degrades or breaks association. Keep it.
+ */
+&wcnss_iris {
+	compatible = "qcom,wcn3660b";
+};
+
+/* No cellular modem on this build */
+&mpss {
+	status = "disabled";
+};
+
+&mba_mem {
+	status = "disabled";
+};
+
+&mpss_mem {
+	status = "disabled";
+};
+
+&bam_dmux {
+	status = "disabled";
+};
+
+&bam_dmux_dma {
+	status = "disabled";
+};

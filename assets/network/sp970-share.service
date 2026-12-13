@@ -1,0 +1,21 @@
+[Unit]
+Description=SP970 USB network sharing (address + DHCP + NAT)
+After=sp970-usb-gadget.service sys-devices-platform-soc-78d9000.usb.device
+After=network.target
+Wants=sp970-usb-gadget.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/sp970/sp970-share.sh
+# The gadget interface can appear a moment after the UDC is bound; restart
+# once if the very first start found nothing to configure.
+Restart=on-failure
+RestartSec=2
+# dnsmasq stays in the foreground as this unit's main process.
+KillMode=mixed
+# Needs net_admin for addresses, nftables and forwarding.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target

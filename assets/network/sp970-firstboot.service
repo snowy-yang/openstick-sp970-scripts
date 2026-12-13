@@ -1,0 +1,14 @@
+[Unit]
+Description=SP970 first-boot fixups (grow rootfs, enable ssh)
+After=local-fs.target
+ConditionPathExists=!/var/lib/sp970-firstboot.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/sp970/sp970-firstboot.sh
+# growpart/resize2fs are in the base image; a failure here must not block boot.
+SuccessExitStatus=0
+
+[Install]
+WantedBy=multi-user.target

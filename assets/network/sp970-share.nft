@@ -1,0 +1,31 @@
+#!/usr/sbin/nft -f
+#
+# NAT for the SP970 USB network share.
+#
+# The host sits on __IFACE__ (192.168.68.0/24). Everything it sends that is not
+# aimed at the stick itself is forwarded to the stick's uplink and masqueraded,
+# so the stick behaves like a tiny travel router.
+#
+# __IFACE__ and __NET__ are substituted by sp970-share.sh, because the NCM
+# netdev name is not guaranteed to be usb0.
+#
+# IPv4 only on purpose: the shared link hands out IPv4; the stick's own IPv6
+# (if any) stays with the stick.
+
+table inet sp970
+delete table inet sp970
+
+table inet sp970 {
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		# host -> anywhere else
+		iifname "__IFACE__" oifname != "__IFACE__" accept
+		# replies coming back to the host
+		oifname "__IFACE__" ct state established,related accept
+	}
+
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip saddr __NET__ oifname != "__IFACE__" masquerade
+	}
+}

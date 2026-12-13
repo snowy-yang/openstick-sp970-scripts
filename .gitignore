@@ -1,0 +1,19 @@
+# Build artifacts and local state — never commit these.
+out/
+*.img
+*.deb
+*.dtb
+*.o
+*.tmp
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Keep the source of truth small and text-only:
+# flashable images belong in GitHub Releases, not in git history.
