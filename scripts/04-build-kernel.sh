@@ -36,14 +36,29 @@ ${CROSS_COMPILE}gcc --version | head -1
 log "base config: defconfig"
 make -C "$TREE" defconfig
 
-log "merge SP970 fragment"
-"$HERE/merge-config.sh" "$TREE/.config" "$HERE/../config/sp970.config"
+log "generate + merge the board-only trim fragment"
+# tools/trim-config.sh reads the platform and NIC-vendor symbol lists out of this
+# tree and emits "disable everything that is not MSM8916". Merged *before*
+# sp970.config so the board fragment has the last word on shared symbols.
+TRIM="$OUT/trim-${KVER}.config"
+bash "$HERE/../tools/trim-config.sh" "$TREE" "$TRIM"
+
+log "merge config fragments"
+"$HERE/merge-config.sh" "$TREE/.config" "$TRIM" "$HERE/../config/sp970.config"
 
 log "resolve dependencies (olddefconfig)"
 make -C "$TREE" olddefconfig
 make -C "$TREE" -s savedefconfig
 cmp -s "$TREE/defconfig" "$OUT/defconfig-sp970" 2>/dev/null || \
 	install -m644 "$TREE/defconfig" "$OUT/defconfig-sp970"
+
+# Report what the trimming actually achieved, so a regression is visible in the
+# CI log instead of having to diff 300 KiB of .config by hand.
+log "config size"
+echo "  symbols =y : $(grep -c '=y$' "$TREE/.config")"
+echo "  symbols =m : $(grep -c '=m$' "$TREE/.config")"
+echo "  arm64 platforms enabled : $(grep -cE '^CONFIG_ARCH_[A-Z0-9_]+=y' "$TREE/.config")"
+echo "  wired NIC vendors enabled: $(grep -cE '^CONFIG_NET_VENDOR[A-Z0-9_]*=y' "$TREE/.config")"
 
 # Fail fast if a fragment symbol silently failed to apply.
 log "verify critical options survived"

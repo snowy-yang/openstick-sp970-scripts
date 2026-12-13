@@ -55,19 +55,68 @@ There is **no initramfs**: the kernel mounts the ext4 root itself, hence
 
 ## Kernel configuration
 
-Built from arm64 `defconfig` plus [`config/sp970.config`](config/sp970.config).
-The choices that matter:
+Built from arm64 `defconfig`, then trimmed down to this board by
+[`tools/trim-config.sh`](tools/trim-config.sh) plus
+[`config/sp970.config`](config/sp970.config).
 
-* **`CONFIG_QCOM_WCNSS_PIL=y` / `CONFIG_WCN36XX=y`** built in, not modules —
-  without the remoteproc the radio never starts and there is no `wlan0`, and
-  there is no initramfs in which to load a module.
-* **`CONFIG_QCOM_BAM_DMUX=n`**, `QCOM_IPA=n`, and the `mpss`/`mba`/`mpss_mem`
-  devicetree nodes `status = "disabled"`: no modem path.
+### Why trim at all
+
+arm64 `defconfig` is a *reference board* config: it enables ~50 platform
+families (Apple, Rockchip, Samsung, Tegra, MediaTek, Renesas, NXP, …) with the
+complete driver set for each. On a 512 MiB stick that is dead weight in the
+image, in `/lib/modules`, and in CI build minutes. The board has no battery,
+display, camera, sound, wired NIC, PCIe, SATA or ACPI firmware.
+
+Trimming took the config from **3362 to 1859** built-in symbols and from
+**1202 to 405** modules, with all 51 non-Qualcomm platform families and all 91
+wired-Ethernet vendor families disabled.
+
+After also dropping the camera stack, wired-NIC PHY/phylink, CAN/NFC/HSR/DSA,
+other SoCs' clock and PHY drivers, and the tracing/perf machinery, the final
+numbers are:
+
+| | arm64 defconfig | SP970 trimmed |
+| --- | --- | --- |
+| `Image.gz` | 16.8 MB | **9.8 MB** (−42 %) |
+| built-in (`=y`) | 3362 | **1771** |
+| modules (`=m`) | 1202 | **342** |
+| `.ko` built | 1353 | **346** (−74 %) |
+| camera modules | 140 | **0** |
+| local build time | ~700 s | **~400 s** |
+
+### How the trim stays safe
+
+`tools/trim-config.sh` **generates** its symbol lists from the tree's own
+Kconfig files (`arch/arm64/Kconfig.platforms`, and every `config NET_VENDOR_*`
+declaration) instead of hard-coding them. Hand-writing the list produced two
+symbols that do not exist (`NET_VENDOR_ENGLIGHNOTE`, `NET_VENDOR_MOXA`) and
+missed five real ones — exactly the failure mode
+`scripts/05-check-config.sh` exists to catch. Generating them keeps the fragment
+correct across 6.18.y point releases.
+
+Two ordering rules matter:
+
+* the trim fragment is merged **before** `sp970.config`, so the board fragment
+  always has the last word on a shared symbol. An earlier revision had
+  `CONFIG_VETH=y` in `sp970.config` that quietly cancelled the trim.
+* `CONFIG_I2C` can only be disabled *after* the wired NIC families are gone,
+  because Intel's `IGB` driver does `select I2C`. Trimming in the other order
+  leaves I2C on with no explanation.
+
+### What is deliberately kept built-in
+
+* **`CONFIG_QCOM_WCNSS_PIL=y` / `CONFIG_WCN36XX=y`** — without the remoteproc
+  the radio never starts and there is no `wlan0`; with no initramfs there is
+  nowhere to load a module from.
 * **`CONFIG_USB_CONFIGFS_NCM=y`** — the gadget is the feature.
-* `nftables` NAT + forwarding for the shared link.
+* `QCOM_SMEM`/`SMD_RPM`/`SMP2P`/`SMSM`/`RPMSG_QCOM_*`, the RPM/SPMI clocks and
+  regulators, `MMC_SDHCI_MSM`, `SERIAL_MSM_CONSOLE`, `PINCTRL_MSM8916`.
+* `MAC80211_LEDS` — supplies the `phy0tx` trigger the device tree asks for.
+* **`CONFIG_QCOM_BAM_DMUX=n`**, `QCOM_IPA=n`, `QCOM_Q6V5_MSS=n`, and the
+  `mpss`/`mba`/`mpss_mem` devicetree nodes `status = "disabled"`: no modem path.
 * `CONFIG_DEBUG_INFO=n`, no `DEBUG_FS`, to keep the image small on a 4 GiB eMMC.
 
-Every symbol in the fragment is checked against the tree's own Kconfig set by
+Every symbol in both fragments is checked against the tree's own Kconfig set by
 `scripts/05-check-config.sh` before building, because `olddefconfig` silently
 drops unknown symbols — that is how `CONFIG_ATH10K` (wrong driver for this
 radio), `CONFIG_LEDS_TRIGGER_PHY0TX` (does not exist; the trigger comes from
