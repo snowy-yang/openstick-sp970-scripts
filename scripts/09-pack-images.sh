@@ -1,20 +1,31 @@
 #!/bin/bash
 #
-# Produce the flashable SP970 boot image.
+# Produce the flashable SP970 boot partition image.
 #
 #   usage: 09-pack-images.sh [kernel-version]
 #
 # Inputs (from the kernel job): $OUT/Image.gz, $OUT/msm8916-sp970.dtb
 # Output: $OUT/sp970-boot.img
 #
-# The root filesystem is packed separately (08-pack-rootfs.sh) so the two jobs
-# can run in parallel.
+# IMPORTANT: despite the .img name this is NOT an Android boot image. It is a
+# small ext2-compatible filesystem holding extlinux.conf + kernel + DTB.
 #
-# Boot geometry, per msm8916 convention — changing any of these yields a stick
-# that either does not boot or boots the kernel at the wrong address:
-#   base 0x80000000, kernel_offset 0x00080000  -> kernel at 0x80080000
-#   tag_offset 0x01e00000                      -> tags (atags) at 0x81e00000
-#   pagesize 2048
+# Why: lk2nd does not read Android boot images from the boot partition. Its
+# lk2nd_scan_devices() (lk2nd/boot/boot.c) mounts each leaf partition and looks
+# for /extlinux/extlinux.conf. The Android-boot fallback in that function only
+# runs after every filesystem scan has failed, and it expects the *stock*
+# vendor image, not ours.
+#
+# And lk2nd's ext2 driver cannot read a modern ext4 filesystem at all:
+#   * ext2_mount() rejects ro_compat beyond SPARSE_SUPER|LARGE_FILE (err -3)
+#   * file blocks are addressed only via legacy i_block[] pointers; there is no
+#     extent support, so an extent-mapped file reads back as garbage.
+#
+# Hence this two-partition scheme:
+#   boot  (this file)  ext2-compatible fs, kernel + dtb + extlinux.conf
+#   rootfs             normal modern ext4, untouched
+# which keeps the real root filesystem modern and confines the legacy format to
+# the three files lk2nd needs.
 set -euo pipefail
 
 KVER="${1:-6.18.67}"
@@ -26,58 +37,23 @@ log() { printf '\n=== %s ===\n' "$*"; }
 [ -f "$OUT/Image.gz" ]          || { echo "missing $OUT/Image.gz" >&2; exit 1; }
 [ -f "$OUT/msm8916-sp970.dtb" ] || { echo "missing $OUT/msm8916-sp970.dtb" >&2; exit 1; }
 
-CMDLINE="earlycon root=/dev/mmcblk0p20 rootwait rw console=ttyMSM0,115200 no_framebuffer=true"
-GEOM=(--base 0x80000000
-      --kernel_offset 0x00080000
-      --ramdisk_offset 0x02000000
-      --tags_offset 0x01e00000
-      --second_offset 0x00f00000
-      --pagesize 2048)
+log "build ext2-compatible boot filesystem"
+# 60 MiB is comfortably over lk2nd's LK2ND_BOOT_MIN_SIZE (16 MiB) and under the
+# 64 MiB boot partition.
+BOOTFS_MB="${BOOTFS_MB:-60}"
+bash "$HERE/11-make-bootfs.sh" "$OUT" "$OUT/sp970-boot.img" "$BOOTFS_MB"
 
-log "concatenate kernel + dtb"
-# Qualcomm boots a single blob: the dtb must follow the kernel image.
-cat "$OUT/Image.gz" "$OUT/msm8916-sp970.dtb" > "$OUT/kernel-dtb"
-echo "kernel-dtb: $(stat -c %s "$OUT/kernel-dtb") bytes"
-
-log "build boot.img"
-if command -v mkbootimg >/dev/null 2>&1; then
-	echo "packer: official mkbootimg"
-	mkbootimg "${GEOM[@]}" --kernel "$OUT/kernel-dtb" --cmdline "$CMDLINE" \
-		-o "$OUT/sp970-boot.img"
-else
-	echo "packer: tools/mkbootimg_v0.py (byte-compatible, see 10-verify-bootimg.sh)"
-	python3 "$HERE/../tools/mkbootimg_v0.py" "${GEOM[@]}" \
-		--kernel "$OUT/kernel-dtb" --cmdline "$CMDLINE" \
-		--output "$OUT/sp970-boot.img"
+log "does it fit the boot partition?"
+# Stock GPT gives boot 64 MiB (0x4000000).
+SIZE=$(stat -c %s "$OUT/sp970-boot.img")
+PART=67108864
+echo "  image     : $SIZE bytes"
+echo "  partition : $PART bytes (64 MiB)"
+if [ "$SIZE" -gt "$PART" ]; then
+	echo "FAIL: boot filesystem does not fit the boot partition" >&2
+	exit 1
 fi
-
-ls -l "$OUT/sp970-boot.img"
-
-log "header"
-if command -v unpack_bootimg >/dev/null 2>&1; then
-	unpack_bootimg --boot_img "$OUT/sp970-boot.img" 2>/dev/null | \
-		grep -E 'magic|kernel_size|kernel load|tags load|page size|command line'
-else
-	python3 - "$OUT/sp970-boot.img" <<'PY'
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-magic = d[:8]
-ksize, kaddr, rsize, raddr = struct.unpack_from("<IIII", d, 8)
-ssize, saddr, taddr, page = struct.unpack_from("<IIII", d, 24)
-print(f"magic: {magic}")
-print(f"kernel_size: {ksize}")
-print(f"kernel load address: 0x{kaddr:08x}")
-print(f"ramdisk size: {rsize}")
-print(f"second size: {ssize}")
-print(f"kernel tags load address: 0x{taddr:08x}")
-print(f"page size: {page}")
-print(f"cmdline: {d[64:576].split(b'\x00')[0].decode(errors='replace')}")
-assert magic == b"ANDROID!", "bad magic"
-if magic != b"ANDROID!" or kaddr != 0x80080000 or taddr != 0x81e00000 or page != 2048:
-    sys.exit("boot image geometry is wrong")
-print("geometry OK")
-PY
-fi
+echo "  fits: yes"
 
 log "checksums"
 ( cd "$OUT" && sha256sum sp970-boot.img > SHA256SUMS ) && cat "$OUT/SHA256SUMS"
