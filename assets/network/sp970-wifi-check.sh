@@ -2,20 +2,21 @@
 #
 # Wi-Fi helpers for the SP970.
 #
-# Two jobs, both learned from real hardware experience with this board:
+# Three jobs, all learned from looking at the actual driver code rather than
+# trusting the packaging:
 #
-#  1. Make the radio usable at all. mainline's msm8916 remoteproc loads
-#     "wcnss.mdt" from /lib/firmware; Debian does not ship it. Report that
-#     clearly instead of failing silently with no wlan0.
+#  1. Confirm the WCNSS firmware is where the remoteproc expects it. The
+#     requested name is "wcnss.mdt" (qcom_wcnss.c), and Debian has no such
+#     file — but qcom/apq8016/wcnss.mbn is a *combined* MDT, so installing it
+#     under that name is sufficient (all segments live inside the one file).
 #
-#  2. Give the board a stable Wi-Fi identity. The stock image is known to hit
-#     `ASSOC-REJECT status_code=31` after a reflash, because the MAC changed and
-#     a router with MAC binding rejects it. `cloned-mac-address stable` pins a
-#     MAC per connection name so a reflash does not lose network access.
+#  2. Confirm the WLAN NV calibration exists at the driver's default path
+#     (wlan/prima/WCNSS_qcom_wlan_nv.bin). Missing NV makes wcn36xx fail its
+#     NV download.
 #
-# Wi-Fi is also the *only* escape hatch when the USB gadget is torn down, so
-# getting it right matters for the network-sharing feature itself: the gadget is
-# the thing being shared, and the uplink is Wi-Fi.
+#  3. Warn about the MAC trap. A reflash can change the MAC, and a router with
+#     MAC binding then rejects association with `ASSOC-REJECT status_code=31`.
+#     Wi-Fi is the only way back in when the USB gadget is down, so this matters.
 set -euo pipefail
 
 FW_DIR="${FW_DIR:-/lib/firmware}"
@@ -26,24 +27,30 @@ say() { printf 'sp970-wifi: %s\n' "$*"; }
 # ---------------------------------------------------------------- firmware ---
 check_firmware() {
 	local missing=0
-	# The driver asks for wcnss.mdt and the .b00.. segments it references.
-	if [ ! -f "$FW_DIR/wcnss.mdt" ]; then
+
+	if [ -f "$FW_DIR/wcnss.mdt" ]; then
+		say "wcnss.mdt present ($(stat -c %s "$FW_DIR/wcnss.mdt") bytes)"
+	else
 		say "MISSING $FW_DIR/wcnss.mdt"
 		missing=1
 	fi
-	if ! ls "$FW_DIR"/wcnss.b* >/dev/null 2>&1; then
-		say "MISSING $FW_DIR/wcnss.b00..bNN"
-		missing=1
-	fi
+
 	if [ "$missing" -eq 1 ]; then
-		say "Wi-Fi cannot start without the WCNSS firmware."
-		say "Debian does not ship it for msm8916 (firmware-atheros has no wcnss"
-		say "files; firmware-qcom-soc only has qcom/apq8016/wcnss.mbn)."
-		say "Copy wcnss.* from the stock firmware or an OpenStick image into"
-		say "$FW_DIR, then reboot. See /root/WIFI-FIRMWARE-MISSING.txt."
+		say "Wi-Fi cannot start without it. Fix, either:"
+		say "  apt install firmware-qcom-soc"
+		say "  cp /usr/lib/firmware/qcom/apq8016/wcnss.mbn /lib/firmware/wcnss.mdt"
+		say "or rebuild the image with WCNSS_FW_DIR=<dir with wcnss.*>."
+		say "More detail: /root/WIFI-FIRMWARE-MISSING.txt"
 		return 1
 	fi
-	say "WCNSS firmware present"
+
+	# The NV calibration: warn only, the radio can still try with defaults.
+	if [ -f "$FW_DIR/wlan/prima/WCNSS_qcom_wlan_nv.bin" ]; then
+		say "WLAN NV present"
+	else
+		say "NOTE: no wlan/prima/WCNSS_qcom_wlan_nv.bin (NV download may fail)"
+	fi
+
 	return 0
 }
 
@@ -62,15 +69,12 @@ wait_radio() {
 	return 1
 }
 
-# ----------------------------------------------------- stable MAC for wpa ---
-# Pinning a stable, connection-scoped MAC avoids the code-31 association
-# rejection after a reflash, and keeps the router's lease/binding valid.
+# --------------------------------------------------- stable MAC for wpa ---
 stable_mac_hint() {
 	cat <<'EOF'
 sp970-wifi: to avoid ASSOC-REJECT status_code=31 after a reflash, pin a stable
 sp970-wifi: MAC per saved network. With wpa_supplicant, add to the network block:
 sp970-wifi:     mac_addr=1        # 0=hardware MAC, 1=stable per-SSID MAC
-sp970-wifi: With iw/`ip link set`, write the chosen MAC to a unit instead.
 EOF
 }
 

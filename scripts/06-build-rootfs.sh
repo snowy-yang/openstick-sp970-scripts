@@ -118,49 +118,99 @@ in_chroot apt-get -y install --no-install-recommends \
 	cloud-guest-utils \
 	zstd xz-utils vim-tiny whiptail
 
-# WCNSS firmware: Debian does NOT ship it. Verified against the trixie archive:
-# firmware-atheros has no wcnss files at all, and firmware-qcom-soc only has
-# `qcom/apq8016/wcnss.mbn` — a single blob, while the msm8916 remoteproc loads
-# `wcnss.mdt` plus `wcnss.b00..bNN` as requested by qcom_wcnss.c
-# (WCNSS_FIRMWARE_NAME "wcnss.mdt"). So Wi-Fi cannot come up out of the box.
+# firmware-qcom-soc provides qcom/apq8016/wcnss.mbn: a *combined* MDT that
+# serves as this board's WCNSS firmware once installed under the requested
+# name (see the firmware section below). It also carries the WLAN NV blob.
+# ~92 MB installed, but it is the difference between having Wi-Fi and not.
+in_chroot apt-get -y install --no-install-recommends firmware-qcom-soc
+
+# ---------------------------------------------------------------- firmware ---
 #
-# The blobs are extracted from the device's own stock firmware or from the
-# OpenStick image. Drop them in, or provide them via $WCNSS_FW_DIR and they get
-# installed to /lib/firmware.
+# Wi-Fi firmware, and why this works without vendor blobs.
+#
+# qcom_wcnss.c asks for "wcnss.mdt" (WCNSS_FIRMWARE_NAME). Debian ships no such
+# file — but firmware-qcom-soc carries qcom/apq8016/wcnss.mbn, and that file is
+# a *combined* MDT: every PT_LOAD segment lies inside the file, so
+# qcom_mdt_bins_are_split() returns false and __qcom_mdt_load() copies the
+# segments straight out of that one file. The driver never looks for
+# wcnss.b00..bNN in that case. (Verified by parsing its ELF program headers:
+# 12 segments, all p_offset+p_filesz <= filesize.)
+#
+# So the whole problem is the *name*. We install the blob at the default path
+# under both names:
+#   wcnss.mdt          what the remoteproc firmware loader requests
+#   wcnss.b00..b03     identical copies, so a split-style fallback also works
+#
+# Doing it by filename rather than via the devicetree "firmware-name" property
+# is deliberate: qcom_wcnss reads that property from the wcnss node, and
+# wcn36xx reads the *same* property from the same node to locate the WLAN NV
+# file. One property cannot point at both blobs, so overriding it in the DT
+# would break one of the two.
 FW_DST="$ROOT/lib/firmware"
+SBC_MDT="/usr/lib/firmware/qcom/apq8016/wcnss.mbn"
+
 if [ -n "${WCNSS_FW_DIR:-}" ] && [ -d "${WCNSS_FW_DIR}" ]; then
-	log "install WCNSS firmware from $WCNSS_FW_DIR"
+	log "install WCNSS firmware from $WCNSS_FW_DIR (vendor blobs override)"
 	$SUDO mkdir -p "$FW_DST"
 	$SUDO cp -a "$WCNSS_FW_DIR"/wcnss.* "$FW_DST"/ 2>/dev/null || true
 	ls -1 "$FW_DST"/wcnss.* 2>/dev/null | sed 's/^/  /'
-elif ls "$FW_DST"/wcnss.mdt >/dev/null 2>&1; then
-	log "WCNSS firmware already present"
+elif [ -f "$ROOT$SBC_MDT" ]; then
+	log "install combined-MDT WCNSS firmware from firmware-qcom-soc"
+	$SUDO mkdir -p "$FW_DST"
+	# Primary name the remoteproc actually requests
+	$SUDO cp -f "$ROOT$SBC_MDT" "$FW_DST/wcnss.mdt"
+	# Keep split-style names as hard links: harmless for the combined path, it
+	# covers a future kernel that takes the split branch, and hard links add no
+	# real space (each copy would be another 4 MiB on a 4 GiB eMMC).
+	for i in 00 01 02 03; do
+		$SUDO ln -f "$FW_DST/wcnss.mdt" "$FW_DST/wcnss.b$i" 2>/dev/null || true
+	done
+	echo "  $FW_DST/wcnss.mdt  ($(stat -c %s "$ROOT$SBC_MDT") bytes, combined MDT)"
+	echo "  wcnss.b00..b03 are hard links to it"
 else
-	log "WARNING: no wcnss.mdt in the image — Wi-Fi will not start"
-	# /root only exists after the account step below, so make sure it does.
+	log "WARNING: no WCNSS firmware found — Wi-Fi will not start"
 	$SUDO mkdir -p "$ROOT/root"
 	$SUDO chmod 700 "$ROOT/root"
 	$SUDO tee -a "$ROOT/root/WIFI-FIRMWARE-MISSING.txt" >/dev/null <<'EOF'
 The WCNSS firmware is NOT included in this image.
 
-mainline's msm8916 remoteproc loads "wcnss.mdt" (+ wcnss.b00..bNN) from
-/lib/firmware, and Debian does not ship those files for this chipset:
-
-  firmware-atheros   -> no wcnss files
-  firmware-qcom-soc  -> only qcom/apq8016/wcnss.mbn (wrong format/layout)
+The expected file is /lib/firmware/wcnss.mdt. Debian's firmware-qcom-soc
+package normally provides qcom/apq8016/wcnss.mbn, which is a combined MDT and
+works when installed under that name; the package appears to be missing here.
 
 How to fix, either:
-  1. copy the wcnss.* files from the device's stock firmware, or from an
-     OpenStick release image, into /lib/firmware/ as root, then
-     `systemctl restart sp970-wifi-probe` (or reboot); or
-  2. build the image with WCNSS_FW_DIR=<dir containing wcnss.*> set, which
-     installs them automatically.
+  1. install firmware-qcom-soc, then
+       cp /usr/lib/firmware/qcom/apq8016/wcnss.mbn /lib/firmware/wcnss.mdt
+     and reboot; or
+  2. build the image with WCNSS_FW_DIR=<dir containing wcnss.*> set.
 
-Without these files the radio never starts, there is no wlan0, and the USB
+Without this file the radio never starts, there is no wlan0, and the USB
 network share has no uplink (the host still gets 192.168.68.x and can SSH in).
 EOF
-	echo "   (a note explaining this was written to /root/WIFI-FIRMWARE-MISSING.txt)"
+	echo "   (explanation written to /root/WIFI-FIRMWARE-MISSING.txt)"
 fi
+
+# WLAN NV calibration.
+#
+# wcn36xx defaults to "wlan/prima/WCNSS_qcom_wlan_nv.bin" and treats a failure
+# as fatal for that load step. Debian only ships the board-generic
+# WCNSS_qcom_wlan_nv_sbc.bin from apq8016, so install it at the default path.
+# It is a calibration reference, not per-unit data; if a board misbehaves, the
+# per-unit file from the stock persist partition can replace it.
+NV_SRC="$ROOT/usr/lib/firmware/qcom/apq8016/WCNSS_qcom_wlan_nv_sbc.bin"
+NV_DST="$FW_DST/wlan/prima/WCNSS_qcom_wlan_nv.bin"
+if [ -f "$NV_SRC" ]; then
+	log "install WLAN NV calibration"
+	$SUDO install -d "$FW_DST/wlan/prima"
+	$SUDO cp -f "$NV_SRC" "$NV_DST"
+	echo "  $NV_DST ($(stat -c %s "$NV_SRC") bytes, board-generic)"
+else
+	# Non-fatal: report it, the radio may still associate with default NV.
+	log "NOTE: no WCNSS_qcom_wlan_nv_sbc.bin; NV left at driver default"
+fi
+
+log "firmware inventory"
+ls -l "$FW_DST"/wcnss.* "$FW_DST/wlan/prima/"* 2>/dev/null | sed 's/^/  /'
 
 log "locale + timezone"
 in_chroot bash -c 'sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen; locale-gen >/dev/null'

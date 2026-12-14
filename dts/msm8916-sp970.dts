@@ -65,6 +65,15 @@
  * mainline's wcn36xx driver reads THIS compatible to pick the RF frontend:
  * it gates 5 GHz band exposure and VHT capability on WCN3660/3680, so a
  * wrong value silently degrades or breaks association. Keep it.
+ *
+ * If Wi-Fi associates but no 5 GHz scan results appear, try "qcom,wcn3620"
+ * (2.4 GHz-only frontend) — that is the one visible symptom of picking the
+ * wrong side of this dispute.
+ *
+ * NOTE: do not add a "firmware-name" property on &wcnss here. qcom_wcnss reads
+ * it to find the remoteproc image, and wcn36xx reads the *same* property from
+ * the same node to find the WLAN NV calibration file, so a single value cannot
+ * satisfy both. The image ships the blobs at their default paths instead.
  */
 &wcnss_iris {
 	compatible = "qcom,wcn3660b";

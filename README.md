@@ -156,16 +156,32 @@ Files: [`assets/network/`](assets/network/).
 
 ### Two things real hardware taught us
 
-**1. Debian does not ship the Wi-Fi firmware.** `mainline`'s msm8916 remoteproc
-loads `wcnss.mdt` plus `wcnss.b00..bNN` from `/lib/firmware`
-(`qcom_wcnss.c`: `WCNSS_FIRMWARE_NAME "wcnss.mdt"`). Checked against the actual
-trixie archive: `firmware-atheros` contains **no** wcnss files at all, and
-`firmware-qcom-soc` only carries `qcom/apq8016/wcnss.mbn` — a single blob, not
-the `.mdt` + segments the driver asks for. So Wi-Fi cannot work out of the box:
-the image boots, the USB share comes up, the host gets `192.168.68.x`, but there
-is no uplink. `sp970-wifi-check.service` reports this at boot and
-`/root/WIFI-FIRMWARE-MISSING.txt` explains the fix (copy the blobs from the
-device's stock firmware or an OpenStick image, or build with `WCNSS_FW_DIR=`).
+**1. The Wi-Fi firmware is a naming problem, not a missing blob.** This took a
+second pass to get right, and the first pass got it wrong.
+
+`qcom_wcnss.c` requests `wcnss.mdt` (`WCNSS_FIRMWARE_NAME`), and Debian ships no
+file by that name — `firmware-atheros` has no wcnss files at all. The obvious
+reading is "firmware unavailable", but it is not true: `firmware-qcom-soc`
+carries `qcom/apq8016/wcnss.mbn`, and **that file is a combined MDT**. Parsing
+its ELF program headers shows all 12 segments inside the file
+(`p_offset + p_filesz <= size`), so `qcom_mdt_bins_are_split()` returns false
+and `__qcom_mdt_load()` copies each segment straight out of that one file. In
+that path the driver never opens `wcnss.b00..bNN`.
+
+So the image installs it under the requested name:
+
+```
+/lib/firmware/wcnss.mdt              <- copy of wcnss.mbn (combined MDT)
+/lib/firmware/wcnss.b00..b03         <- hard links to it (no extra space)
+/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin
+```
+
+Doing this by filename rather than through the devicetree `firmware-name`
+property is deliberate: `qcom_wcnss` reads that property from the `wcnss` node
+to find the remoteproc image, and `wcn36xx` reads the *same* property from the
+same node to find the WLAN NV calibration — one value cannot serve both, so a
+DT override would break one of them. `WCNSS_FW_DIR=<dir>` still overrides with
+vendor blobs when a board needs its own.
 
 **2. The rootfs does not grow by itself.** The partition table is fixed before
 the kernel boots, so the image must already fit the root partition — about
